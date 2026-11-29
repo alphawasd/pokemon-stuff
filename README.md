@@ -6,12 +6,12 @@ free-tier **T4** GPU: supervised fine-tuning on human replays, then online
 **Group-Relative Policy Optimisation (GRPO)** with a constrained-decoding
 battle agent.
 
-> **What this is.** A complete, reproducible pipeline and an honest study of
-> what small-scale on-policy RL actually does on this task. The headline is a
-> negative-but-precise result: GRPO **overfits its training matchup
-> spectacularly rather than learning to play the game**. It wins 98–2 against
-> its own starting point on the team it trained on, and loses 41–59 on an
-> unseen team. We characterise exactly how and why, and release everything.
+> **What this is.** A full pipeline and a study of what small-scale on-policy RL
+> did on this task. The main result is negative: GRPO **overfit its training
+> matchup instead of learning to play the game**. It wins 98–2 against its own
+> starting point on the team it trained on, and loses 41–59 on an unseen team.
+> This repo has the code, the result files and a small data sample. The trained
+> adapters are not included.
 
 ---
 
@@ -26,19 +26,19 @@ starting point), same greedy decoding. The only thing that changes is the team.
 | **team2** (never seen) | **41** | 59 | 25 |
 
 Both conditions are full-length battles (zero forfeits or timeouts), so the 98%
-is real in-battle play. The collapse to 41% on an unseen team is matchup-specific
-overfitting, shown under a clean controlled change of a single variable.
+is real in-battle play. Only the team changed, so the drop to 41% points to
+matchup-specific overfitting. It is one checkpoint and one unseen team.
 
 ![Generalization](figures/fig3_generalization.png)
 
-**Everything else we found:**
+**Other findings:**
 
 | Area | Finding |
 |---|---|
 | SFT bias | Vanilla SFT under-switches (switch-EM **14.8%**, move-EM 23.4%). Upsampling switches to 50% *inverts* the bias (switch-EM **88.9%**, move-EM **11.0%**) instead of fixing it. |
 | Constrained decoding | Free generation is illegal on **97%** of turns; scoring legal actions under the policy drops that to **0%** and yields exact action log-probs for the gradient. |
 | GRPO dynamics | Win rate rises to a peak (~step 8, 88% vs a scripted bot) then **collapses**; gradient norm diverges past 10³ over the same window. |
-| Gradient-throttle pitfall | A clip + per-decision averaging combination held the effective step ≈ lr regardless of lr, silently flattening five runs. Caught only by measuring weight deltas directly. |
+| Near-zero updates | Five runs were flat while the loss and gradient norm looked normal. The largest weight change per step was about 2e-5, too small to change greedy decisions. Found only by measuring weight changes directly. The cause is not isolated (see [below](#what-made-the-updates-too-small)). |
 | Format confound | poke-env defaults to `gen9randombattle`. The RL phase trained off-distribution from the `gen9ou` SFT until this was found and corrected. |
 
 ---
@@ -47,13 +47,11 @@ overfitting, shown under a clean controlled change of a single variable.
 
 Prior LLM-Pokémon work either wraps a frozen frontier model in search
 ([PokéChamp](https://arxiv.org/abs/2503.04094)) or trains a small numeric policy
-net ([Meta Discovery](https://arxiv.org/abs/2409.07340)). Whether you can
-*fine-tune a small LLM end-to-end with on-policy RL* to play, and what breaks
-when you try, was open. This repo answers it on a realistic budget (one T4),
-and the failure modes (gradient variance and divergence, reward-proxy
-exploitation, matchup overfitting, plus two silent implementation traps) are the
-kind of thing larger-scale studies can afford to paper over and small-scale
-practitioners cannot.
+net ([Meta Discovery](https://arxiv.org/abs/2409.07340)). We did not find prior work that
+*fine-tunes a small LLM end-to-end with on-policy RL* to play. This repo reports
+one attempt on a small budget (one T4) and what went wrong: gradient variance and
+divergence, reward-proxy exploitation, matchup overfitting, and two
+implementation problems that gave no error message.
 
 ---
 
@@ -83,8 +81,8 @@ python src/rl_eval.py h2h --adapter-a adapters/grpo_ou1_step5 \
     --adapter-b adapters/sft_qwen_balanced --n-battles 100 --team team2
 ```
 
-Pretrained adapters are on the [Releases](../../releases) page so you can skip
-straight to evaluation.
+No pretrained adapters are released, so evaluation needs the training steps
+above first.
 
 ---
 
@@ -140,7 +138,6 @@ results/             FINAL_results.json, ou_final_result.json, grpo_ou1_result.j
 figures/             training dynamics, SFT bias, generalization
 data/sample_data.jsonl   20 example (state, action) rows
 run.sh               full pipeline invocation
-paper.pdf            the writeup
 ```
 
 ---
@@ -153,9 +150,21 @@ paper.pdf            the writeup
 2. **Watch the gradient norm, not the loss.** Training here rises then diverges
    (norm → 10³⁺ past ~step 8–12). The useful checkpoints are early (step 5).
 3. **Measure weight deltas directly.** `rl_stage_c.py` prints the max weight
-   change after step 1. ~1e-5 means the policy is not actually moving (a
-   post-clip gradient norm can look healthy while the step is throttled);
-   ~1e-3 is a real update.
+   change after step 1. In the flat runs it was ~2e-5, too small to change greedy
+   decisions. The loss and gradient norm did not show this.
+
+### What made the updates too small
+
+The first explanation was that averaging the gradient over ~550 decisions and
+then clipping its norm to 1.0 fixed the step size, so the update now averages
+over trajectories. That explanation is probably incomplete. The optimiser is
+AdamW, whose first step is close to the learning rate whatever the gradient
+scale, and the step-1 change in the final run (5e-5 at lr 5e-5, in
+`results/grpo_ou1_result.json`) matches that, so a learning rate that was too low
+may be part of the cause. The early runs were also reported as flat after the
+learning rate was raised, which this does not explain. The averaging, the
+clipping and the learning rate were not varied one at a time, so the cause is
+not settled.
 
 ---
 
